@@ -26,6 +26,10 @@ const envSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
     PORT: z.coerce.number().int().min(1).max(65535).default(4000),
+    X_ZOHO_CATALYST_LISTEN_PORT: z.preprocess(
+      (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+      z.coerce.number().int().min(1).max(65535).optional(),
+    ),
     CORS_ORIGINS: z
       .string()
       .default('http://localhost:3000,http://127.0.0.1:3000')
@@ -77,6 +81,7 @@ const envSchema = z
   })
   .transform((data) => ({
     ...data,
+    PORT: data.X_ZOHO_CATALYST_LISTEN_PORT ?? data.PORT,
     COOKIE_SECURE: data.COOKIE_SECURE ?? data.NODE_ENV === 'production',
   }))
   .refine(

@@ -1,0 +1,103 @@
+name: CI/CD — Build & Deploy to Zoho Catalyst
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+env:
+  NODE_VERSION: '26'
+  IMAGE_NAME: mrbooker-server
+
+jobs:
+  ci:
+    name: Typecheck, Build & Verify Docker Image
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build TypeScript
+        run: npm run build
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Verify production Docker build (linux/amd64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    name: Build Image & Deploy to Zoho Catalyst
+    needs: ci
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub (when configured)
+        if: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build & Push Docker Hub image (linux/amd64)
+        if: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:latest
+            ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
+          cache-from: type=gha
+
+      - name: Build Docker archive for Catalyst CLI deploy (when CATALYST_TOKEN is set)
+        if: ${{ secrets.CATALYST_TOKEN != '' && secrets.CATALYST_PROJECT_NAME != '' }}
+        run: |
+          docker build --platform linux/amd64 -t ${{ env.IMAGE_NAME }}:latest .
+          docker save -o ${{ env.IMAGE_NAME }}.tar ${{ env.IMAGE_NAME }}:latest
+
+      - name: Install Zoho Catalyst CLI & Deploy
+        if: ${{ secrets.CATALYST_TOKEN != '' && secrets.CATALYST_PROJECT_NAME != '' }}
+        env:
+          CI: 'true'
+        run: |
+          npm install -g zcatalyst-cli
+          if [ -f catalyst.json ]; then
+            catalyst deploy \
+              --project "${{ secrets.CATALYST_PROJECT_NAME }}" \
+              --token "${{ secrets.CATALYST_TOKEN }}" \
+              --non-interactive
+          else
+            echo "::notice::catalyst.json not found in repo root. Run 'catalyst appsail:add' once (choose Docker Image / docker-archive://${{ env.IMAGE_NAME }}.tar) and commit catalyst.json & app-config.json to deploy via CLI."
+          fi

@@ -38,37 +38,60 @@ export const getRoleByName = async (name: RoleName) => {
   return role ?? null;
 };
 
-export const ensureRbacSeeded = async (): Promise<void> => {
+let seedPromise: Promise<void> | null = null;
+
+const runRbacSeed = async (): Promise<void> => {
   try {
+    const [existingRoles, existingPerms] = await Promise.all([
+      db.select({ id: roles.id, name: roles.name }).from(roles),
+      db.select({ id: permissions.id, code: permissions.code }).from(permissions),
+    ]);
+
+    const existingRoleNames = new Set(existingRoles.map((r) => r.name));
+    const existingPermCodes = new Set(existingPerms.map((p) => p.code));
+    const needsRoleOrPermSeed =
+      ROLE_NAMES.some((name) => !existingRoleNames.has(name)) ||
+      PERMISSION_CATALOG.some((item) => !existingPermCodes.has(item.code));
+
+    const needsAdminCheck = Boolean(env.BOOTSTRAP_ADMIN_EMAIL && env.BOOTSTRAP_ADMIN_PASSWORD);
+
+    if (!needsRoleOrPermSeed && !needsAdminCheck) {
+      logger.info({ event: 'rbac.seeded' }, 'RBAC roles and permissions verified');
+      return;
+    }
+
     await db.transaction(async (tx) => {
-      for (const roleName of ROLE_NAMES) {
-        await tx
-          .insert(roles)
-          .values({
+      await tx
+        .insert(roles)
+        .values(
+          ROLE_NAMES.map((roleName) => ({
             name: roleName,
             description: ROLE_DEFINITIONS[roleName].description,
-          })
-          .onConflictDoNothing({ target: roles.name });
-      }
+          })),
+        )
+        .onConflictDoNothing({ target: roles.name });
 
-      for (const permission of PERMISSION_CATALOG) {
-        await tx
-          .insert(permissions)
-          .values({
+      await tx
+        .insert(permissions)
+        .values(
+          PERMISSION_CATALOG.map((permission) => ({
             module: permission.module,
             action: permission.action,
             code: permission.code,
             description: permission.description,
-          })
-          .onConflictDoNothing({ target: permissions.code });
-      }
+          })),
+        )
+        .onConflictDoNothing({ target: permissions.code });
 
-      const allRoles = await tx.select().from(roles);
-      const allPermissions = await tx.select().from(permissions);
+      const [allRoles, allPermissions] = await Promise.all([
+        tx.select().from(roles),
+        tx.select().from(permissions),
+      ]);
 
       const roleIdByName = new Map(allRoles.map((r) => [r.name, r.id]));
       const permissionIdByCode = new Map(allPermissions.map((p) => [p.code, p.id]));
 
+      const mappings: Array<{ roleId: number; permissionId: number }> = [];
       for (const roleName of ROLE_NAMES) {
         const roleId = roleIdByName.get(roleName);
         if (!roleId) {
@@ -77,15 +100,14 @@ export const ensureRbacSeeded = async (): Promise<void> => {
 
         for (const code of ROLE_DEFINITIONS[roleName].permissions) {
           const permissionId = permissionIdByCode.get(code);
-          if (!permissionId) {
-            continue;
+          if (permissionId) {
+            mappings.push({ roleId, permissionId });
           }
-
-          await tx
-            .insert(rolePermissions)
-            .values({ roleId, permissionId })
-            .onConflictDoNothing();
         }
+      }
+
+      if (mappings.length > 0) {
+        await tx.insert(rolePermissions).values(mappings).onConflictDoNothing();
       }
 
       if (env.BOOTSTRAP_ADMIN_EMAIL && env.BOOTSTRAP_ADMIN_PASSWORD) {
@@ -120,6 +142,8 @@ export const ensureRbacSeeded = async (): Promise<void> => {
 
     logger.info({ event: 'rbac.seeded' }, 'RBAC roles and permissions verified');
   } catch (error) {
+    seedPromise = null;
+
     if (isMissingRelationError(error)) {
       logger.warn(
         { event: 'rbac.seed_skipped_missing_tables' },
@@ -130,4 +154,9 @@ export const ensureRbacSeeded = async (): Promise<void> => {
 
     throw error;
   }
+};
+
+export const ensureRbacSeeded = (): Promise<void> => {
+  seedPromise ??= runRbacSeed();
+  return seedPromise;
 };

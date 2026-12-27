@@ -55,27 +55,36 @@ process.on('uncaughtException', (error) => {
   shutdown('uncaughtException', 1);
 });
 
-const bootstrap = async (): Promise<void> => {
+const warmupDatabaseAndRbac = async (): Promise<void> => {
   const { latencyMs } = await checkDatabaseConnection();
   logger.info({ event: 'db.connected', latencyMs }, 'Connected to Postgres database');
 
   await ensureRbacSeeded();
+};
 
+const bootstrap = async (): Promise<void> => {
   const app = createApp();
-  activeServer = app.listen(env.PORT, () => {
-    logger.info(
-      {
-        event: 'server.started',
-        port: env.PORT,
-        nodeEnv: env.NODE_ENV,
-        logLevel: env.LOG_LEVEL,
-        timezone: env.APP_TIMEZONE,
-        corsOrigins: env.CORS_ORIGINS,
-        docsUrl: `http://localhost:${env.PORT}/api-docs`,
-      },
-      `Server listening on http://localhost:${env.PORT} (API docs at /api-docs)`,
-    );
+
+  // Bind immediately on 0.0.0.0 so Zoho Catalyst's 10s startup port probe succeeds.
+  await new Promise<void>((resolve) => {
+    activeServer = app.listen(env.PORT, '0.0.0.0', () => {
+      logger.info(
+        {
+          event: 'server.started',
+          port: env.PORT,
+          nodeEnv: env.NODE_ENV,
+          logLevel: env.LOG_LEVEL,
+          timezone: env.APP_TIMEZONE,
+          corsOrigins: env.CORS_ORIGINS,
+          docsUrl: `http://localhost:${env.PORT}/api-docs`,
+        },
+        `Server listening on http://0.0.0.0:${env.PORT} (API docs at /api-docs)`,
+      );
+      resolve();
+    });
   });
+
+  await warmupDatabaseAndRbac();
 };
 
 bootstrap().catch((error) => {

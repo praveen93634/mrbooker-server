@@ -44,6 +44,7 @@ const errorHandler: ErrorRequestHandler = (err, req, res, _next) => {
 
 export const createApp = (): Express => {
   const app = express();
+  app.set('trust proxy', 1);
   const allowedOrigins = new Set(env.CORS_ORIGINS);
 
   app.use(requestLogger);
