@@ -58,7 +58,9 @@ jobs:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
       DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
       CATALYST_TOKEN: ${{ secrets.CATALYST_TOKEN }}
-      CATALYST_PROJECT_NAME: ${{ secrets.CATALYST_PROJECT_NAME }}
+      CATALYST_ORG: ${{ secrets.CATALYST_ORG }}
+      CATALYST_PROJECT_ID: ${{ secrets.CATALYST_PROJECT_ID || secrets.CATALYST_PROJECT_NAME }}
+      CATALYST_DC: ${{ secrets.CATALYST_DC }}
 
     steps:
       - name: Checkout repository
@@ -86,28 +88,49 @@ jobs:
             ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
           cache-from: type=gha
 
-      - name: Build Docker archive for Catalyst CLI deploy (when CATALYST_TOKEN is set)
-        if: env.CATALYST_TOKEN != '' && env.CATALYST_PROJECT_NAME != ''
+      - name: Build OCI Docker archive for Catalyst CLI deploy (when Catalyst secrets are set)
+        if: env.CATALYST_TOKEN != '' && env.CATALYST_ORG != '' && env.CATALYST_PROJECT_ID != ''
         run: |
-          docker build --platform linux/amd64 -t ${{ env.IMAGE_NAME }}:latest .
-          docker save -o ${{ env.IMAGE_NAME }}.tar ${{ env.IMAGE_NAME }}:latest
+          docker buildx build \
+            --platform linux/amd64 \
+            --provenance=false \
+            --output "type=oci,dest=${{ env.IMAGE_NAME }}.tar" \
+            .
 
       - name: Install Zoho Catalyst CLI & Deploy
-        if: env.CATALYST_TOKEN != '' && env.CATALYST_PROJECT_NAME != ''
+        if: env.CATALYST_TOKEN != ''
         env:
           CI: 'true'
         run: |
+          if [ -z "$CATALYST_ORG" ] || [ -z "$CATALYST_PROJECT_ID" ]; then
+            echo "::error::Missing CATALYST_ORG or numeric CATALYST_PROJECT_ID (or CATALYST_PROJECT_NAME) repository secret."
+            exit 1
+          fi
+
           npm install -g zcatalyst-cli
+
+          DC_ARGS=()
+          if [ -n "$CATALYST_DC" ]; then
+            DC_ARGS=(--dc "$CATALYST_DC")
+          fi
+
           if [ -f catalyst.json ]; then
             catalyst deploy \
-              --project "$CATALYST_PROJECT_NAME" \
+              --org "$CATALYST_ORG" \
+              --project "$CATALYST_PROJECT_ID" \
               --token "$CATALYST_TOKEN" \
-              --non-interactive
+              "${DC_ARGS[@]}" \
+              --non-interactive \
+              --verbose
           else
             catalyst deploy appsail \
               --name "${{ env.IMAGE_NAME }}" \
               --source "docker-archive://${{ env.IMAGE_NAME }}.tar" \
-              --project "$CATALYST_PROJECT_NAME" \
+              --port 4000 \
+              --org "$CATALYST_ORG" \
+              --project "$CATALYST_PROJECT_ID" \
               --token "$CATALYST_TOKEN" \
-              --non-interactive
+              "${DC_ARGS[@]}" \
+              --non-interactive \
+              --verbose
           fi
